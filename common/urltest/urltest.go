@@ -160,6 +160,10 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
 		return
 	}
 	resp.Body.Close()
+	if err = validateHTTPStatus(resp.StatusCode); err != nil {
+		t = 0
+		return
+	}
 	t = uint16(time.Since(start) / time.Millisecond)
 	return
 }
