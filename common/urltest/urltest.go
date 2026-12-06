@@ -3,6 +3,7 @@ package urltest
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -160,6 +161,13 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
 		return
 	}
 	resp.Body.Close()
+	if !successfulStatusCode(resp.StatusCode) {
+		return 0, fmt.Errorf("unexpected HTTP status: %s", resp.Status)
+	}
 	t = uint16(time.Since(start) / time.Millisecond)
 	return
+}
+
+func successfulStatusCode(statusCode int) bool {
+	return statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
 }

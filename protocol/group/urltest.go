@@ -174,20 +174,9 @@ func (s *URLTest) InterfaceUpdated(ctx context.Context) {
 
 func (s *URLTest) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	s.group.Touch()
-	var outbound adapter.Outbound
-	switch N.NetworkName(network) {
-	case N.NetworkTCP:
-		outbound = s.group.selectedOutboundTCP.Load()
-	case N.NetworkUDP:
-		outbound = s.group.selectedOutboundUDP.Load()
-	default:
-		return nil, E.Extend(N.ErrUnknownNetwork, network)
-	}
-	if outbound == nil {
-		outbound, _ = s.group.Select(network)
-	}
-	if outbound == nil {
-		return nil, E.New("missing supported outbound")
+	outbound, err := s.group.selectForDial(network)
+	if err != nil {
+		return nil, err
 	}
 	conn, err := outbound.DialContext(ctx, network, destination)
 	if err == nil {
@@ -203,12 +192,9 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
 
 func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	s.group.Touch()
-	outbound := s.group.selectedOutboundUDP.Load()
-	if outbound == nil {
-		outbound, _ = s.group.Select(N.NetworkUDP)
-	}
-	if outbound == nil {
-		return nil, E.New("missing supported outbound")
+	outbound, err := s.group.selectForDial(N.NetworkUDP)
+	if err != nil {
+		return nil, err
 	}
 	conn, err := outbound.ListenPacket(ctx, destination)
 	if err == nil {
@@ -235,6 +221,7 @@ type URLTestGroup struct {
 	idleTimeout                  time.Duration
 	history                      *urltest.HistoryStorage
 	checking                     atomic.Bool
+	hasChecked                   atomic.Bool
 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
 	selectedOutboundUDP          common.TypedValue[adapter.Outbound]
 	interruptGroup               *interrupt.Group
@@ -325,6 +312,32 @@ func (g *URLTestGroup) Close() error {
 	return nil
 }
 
+func (g *URLTestGroup) selectForDial(network string) (adapter.Outbound, error) {
+	var outbound adapter.Outbound
+	switch N.NetworkName(network) {
+	case N.NetworkTCP:
+		outbound = g.selectedOutboundTCP.Load()
+	case N.NetworkUDP:
+		outbound = g.selectedOutboundUDP.Load()
+	default:
+		return nil, E.Extend(N.ErrUnknownNetwork, network)
+	}
+	if g.hasChecked.Load() {
+		selected, available := g.Select(network)
+		if !available {
+			return nil, E.New("all url-test outbounds are unavailable")
+		}
+		return selected, nil
+	}
+	if outbound == nil {
+		outbound, _ = g.Select(network)
+	}
+	if outbound == nil {
+		return nil, E.New("missing supported outbound")
+	}
+	return outbound, nil
+}
+
 func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 	var minDelay uint16
 	var minOutbound adapter.Outbound
@@ -406,6 +419,7 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
 	}
 	defer g.checking.Store(false)
 	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
+	g.hasChecked.Store(true)
 	g.performUpdateCheck()
 	g.history.NotifyUpdated()
 	return result, nil
